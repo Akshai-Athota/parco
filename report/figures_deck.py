@@ -46,29 +46,32 @@ def _fin(fig, axes, out):
 
 
 def passes_vs_k(outdir):
-    """Measured passes against the ideal 1/k curve: the gap is the saturation."""
+    """Measured passes against the correct ideal, A / min(k, M).
+
+    An earlier version compared against 85.5/k and read the difference as
+    saturation. That was wrong: a pass can only commit min(k, M) pairs, and the
+    test sets span M in {3,5,7}, so for k = 7 the cap is 3 on a third of them.
+    Against the real ideal the measured curve sits almost exactly on top.
+    """
     out = os.path.join(outdir, "d_passes.png")
-    p1 = D.mean_steps(D.K_TRAINED[1])
     meas = [D.mean_steps(D.K_TRAINED[k]) for k in KS]
-    ideal = [p1 / k for k in KS]
+    ideal = [np.mean([D.K_TRAINED[1][s][1] / min(k, s[1]) for s in D.SETS])
+             for k in KS]
 
     fig, ax = plt.subplots(figsize=(6.6, 3.6))
-    ax.plot(KS, ideal, "--", color="#A9BBC8", lw=2.2, label="ideal  (passes = 85.5 / k)")
+    ax.plot(KS, ideal, "--", color="#A9BBC8", lw=2.4,
+            label="ideal  (actions / min(k, M))")
     ax.plot(KS, meas, "o-", color=NAVY, lw=2.6, ms=9, label="measured")
-    for k, m, i in zip(KS, meas, ideal):
-        ax.annotate(f"{m:.1f}", (k, m), textcoords="offset points", xytext=(0, 11),
+    for k, m in zip(KS, meas):
+        ax.annotate(f"{m:.1f}", (k, m), textcoords="offset points", xytext=(0, 12),
                     ha="center", fontsize=11, color=NAVY, fontweight="bold")
-        if k >= 4:
-            ax.annotate("", xy=(k, m), xytext=(k, i),
-                        arrowprops=dict(arrowstyle="<->", color=ORANGE, lw=1.6))
-    ax.annotate("the gap is work that\ncannot be parallelised",
-                xy=(6.85, 15.5), xytext=(3.15, 8),
-                fontsize=10.5, color=ORANGE, ha="center", va="center",
-                linespacing=1.4,
-                arrowprops=dict(arrowstyle="->", color=ORANGE, lw=1.4,
-                                connectionstyle="arc3,rad=.18"))
-    ax.axhline(D.mean_steps(D.CONTROL), color=TEAL, ls=":", lw=1.8)
-    ax.annotate("parallel PARCO (65.6)", (6.9, 68), fontsize=10, color=TEAL, ha="right")
+    ax.annotate("measured sits on the ideal:\n97–99% of every pass is used",
+                xy=(4.6, 22), xytext=(4.5, 50), fontsize=10.5, color=TEAL,
+                ha="center", va="center", linespacing=1.4, fontweight="bold",
+                arrowprops=dict(arrowstyle="->", color=TEAL, lw=1.4))
+    ax.axhline(D.mean_steps(D.CONTROL), color=ORANGE, ls=":", lw=2.0)
+    ax.annotate("parallel PARCO needs 65.6", (6.9, 68), fontsize=10.5,
+                color=ORANGE, ha="right", fontweight="bold")
     ax.set_xticks(KS)
     ax.set_xlabel("k  (pairs committed per decoder pass)")
     ax.set_ylabel("decoder passes per instance")
@@ -77,24 +80,48 @@ def passes_vs_k(outdir):
     return _fin(fig, ax, out)
 
 
-def efficiency(outdir):
-    """How much of the theoretical k-fold speedup is actually realised."""
-    out = os.path.join(outdir, "d_efficiency.png")
-    p1 = D.mean_steps(D.K_TRAINED[1])
-    eff = [100 * (p1 / D.mean_steps(D.K_TRAINED[k])) / k for k in KS]
-    cols = [ORANGE, TEAL, PURPLE, GREY]
+def parallelism(outdir):
+    """How many vehicles each scheme actually advances per decoder pass.
 
-    fig, ax = plt.subplots(figsize=(6.6, 3.4))
-    bars = ax.bar([str(k) for k in KS], eff, color=cols, width=.58)
-    for b, e in zip(bars, eff):
-        ax.annotate(f"{e:.0f}%", (b.get_x() + b.get_width() / 2, e),
-                    textcoords="offset points", xytext=(0, 5), ha="center",
-                    fontsize=13, fontweight="bold", color=MUTED)
-    ax.axhline(100, color="#A9BBC8", ls="--", lw=1.8)
-    ax.set_xlabel("k")
-    ax.set_ylabel("realised share of the\ntheoretical k× speedup")
-    ax.set_ylim(0, 118)
-    ax.set_yticks([0, 25, 50, 75, 100])
+    Replaces an earlier 'the speedup saturates' chart, which was wrong: it
+    compared the 12-set mean against 85.5/k, but a pass can only commit
+    min(k, M) pairs and the sets span M in {3,5,7}. Measured against the real
+    cap the masking scheme is 97-99% efficient. The finding that survives is
+    about PARCO, not about k.
+    """
+    out = os.path.join(outdir, "d_parallelism.png")
+    ms = (3, 5, 7)
+    parco, masked = [], []
+    for m in ms:
+        sub = [(n, m) for n in (40, 60, 80, 100)]
+        A = [D.K_TRAINED[1][s][1] for s in sub]
+        parco.append(np.mean([a / D.CONTROL[s][1] for a, s in zip(A, sub)]))
+        masked.append(np.mean([a / D.K_TRAINED[7][s][1] for a, s in zip(A, sub)]))
+
+    fig, ax = plt.subplots(figsize=(6.6, 3.6))
+    x = np.arange(len(ms))
+    w = .34
+    b1 = ax.bar(x - w / 2, parco, w, color=NAVY, label="parallel PARCO")
+    b2 = ax.bar(x + w / 2, masked, w, color=TEAL, label="masked, k = M")
+    for xi, m in enumerate(ms):
+        ax.plot([xi - .48, xi + .48], [m, m], ls="--", lw=2.0, color=ORANGE,
+                zorder=3)
+    ax.plot([], [], ls="--", lw=2.0, color=ORANGE, label="ceiling = M")
+    for b, v, m in zip(b1, parco, ms):
+        ax.annotate(f"{v:.2f}\n{100*v/m:.0f}% of M",
+                    (b.get_x() + b.get_width() / 2, v), xytext=(0, 5),
+                    textcoords="offset points", ha="center", fontsize=10,
+                    color=NAVY, fontweight="bold", linespacing=1.3)
+    for b, v, m in zip(b2, masked, ms):
+        ax.annotate(f"{v:.2f}\n{100*v/m:.0f}% of M",
+                    (b.get_x() + b.get_width() / 2, v), xytext=(0, 5),
+                    textcoords="offset points", ha="center", fontsize=10,
+                    color=TEAL, fontweight="bold", linespacing=1.3)
+    ax.set_xticks(x)
+    ax.set_xticklabels([f"M = {m} vehicles" for m in ms])
+    ax.set_ylabel("vehicles advanced\nper decoder pass")
+    ax.set_ylim(0, 8.6)
+    ax.legend(frameon=False, fontsize=10.5, loc="upper left")
     return _fin(fig, ax, out)
 
 
@@ -135,7 +162,7 @@ def cost_of_speed(outdir):
     return out
 
 
-ALL = [passes_vs_k, efficiency, cost_of_speed]
+ALL = [passes_vs_k, parallelism, cost_of_speed]
 
 
 def build(outdir):

@@ -316,44 +316,46 @@ pres.addSection({ title: "Experiment 1" });
   ], { x: MX + .28, y: 2.3, w: 5.4, h: 1.5, fontSize: 12.5, fontFace: "Consolas", color: "3C4F60", lineSpacing: 18, margin: 0, isTextBox: true });
   para(s, "So a pass costs essentially the same at every k. That is why decoder passes are the right unit of compute.", MX + .28, 3.72, 5.4, .45, 12, MUTED);
 
+  s.addText("Verify it on one test set — n100, M = 7", { x: 7.0, y: 1.72, w: 5.7, h: .3, fontSize: 13, bold: true, color: P.dk1, margin: 0, isTextBox: true, objectName: "vhead" });
   table(s, [
-    [{ text: "k", options: TH }, { text: "Passes", options: TH }, { text: "Ideal 85.5/k", options: TH }, { text: "Speedup", options: TH }, { text: "Min/epoch", options: TH }],
-    ["1", "85.5", "85.5", "1.00×", "11:51"],
-    [{ text: "2", options: { bold: true } }, { text: "43.2", options: { bold: true } }, "42.7", { text: "1.98×", options: { bold: true, color: GOOD } }, "08:28"],
-    ["4", "24.6", "21.4", "3.48×", "05:51"],
-    ["7", "20.0", "12.2", "4.27×", "05:40"],
-  ], 7.0, 1.8, 5.7, [0.8, 1.2, 1.5, 1.2, 1.2], 12);
-  card(s, 7.0, 3.6, 5.7, 1.25, { fill: "E8F3F0", line: "CFE4DE" });
+    [{ text: "k", options: TH }, { text: "Passes", options: TH }, { text: "× min(k, M)", options: TH }, { text: "= actions", options: TH }],
+    ["1", "121.1", "× 1", "121"],
+    [{ text: "2", options: { bold: true } }, { text: "61.0", options: { bold: true } }, "× 2", { text: "122", options: { bold: true } }],
+    ["4", "31.0", "× 4", "124"],
+    ["7", "18.0", "× 7", "126"],
+  ], 7.0, 2.08, 5.7, [0.9, 1.5, 1.6, 1.7], 12);
+  card(s, 7.0, 3.95, 5.7, 1.45, { fill: "E8F3F0", line: "CFE4DE" });
   rich(s, [
-    { text: "Read the third column.  ", options: { bold: true, color: P.accent3 } },
-    { text: "k = 2 lands almost exactly on the ideal 1/k curve. By k = 7 the measured count is 20.0 where the ideal says 12.2 — the speedup is running out.", options: {} },
-  ], 7.25, 3.78, 5.2, 1.2, 12.5);
-  img(s, `${FD}/d_passes.png`, MX, 4.32, 5.6);
-  s.addNotes("Key slide. One decoder forward per pass regardless of k is what makes passes a fair unit. Then: the speedup is sublinear.");
+    { text: "The last column is constant.  ", options: { bold: true, color: P.accent3 } },
+    { text: "The episode always needs ~124 actions; k only decides how many are packed into each pass. So passes ≈ actions / min(k, M), and across the 12 sets the masking scheme uses 97–99% of every pass.", options: {} },
+  ], 7.25, 4.12, 5.2, 1.3, 12.5);
+  img(s, `${FD}/d_passes.png`, MX, 4.28, 5.7);
+  s.addNotes("Key slide. One decoder forward per pass regardless of k is what makes passes a fair unit. The action count is invariant; k only repacks it.");
 }
 {
   const s = pres.addSlide({ masterName: "CONTENT", sectionTitle: "Experiment 1" });
-  s.addText("Computation · why the speedup saturates", { placeholder: "title" });
-  s.addText("Doubling k does not halve the work once k gets large", { placeholder: "body" });
-  img(s, `${FD}/d_efficiency.png`, MX, 1.7, 6.1);
-  card(s, 7.1, 1.7, 5.6, 2.6, { fill: "FDECE4", line: "F6D6C6" });
-  head(s, "Three reasons a slot goes unused", 7.35, 1.9, 5.1, P.accent1, 15);
-  bullets(s, [
-    "An episode can never be shorter than the busiest vehicle's own route: passes ≥ max_m T_m",
-    "Agents that have already finished sit at the depot and cannot fill a slot",
-    "An agent whose remaining capacity blocks every unvisited customer must return to the depot first",
-  ], 7.35, 2.28, 5.1, 1.95, 12.5);
-  card(s, 7.1, 4.45, 5.6, 1.35, { fill: "F2F6F9", line: "DCE5EB" });
+  s.addText("Computation · PARCO is barely parallel", { placeholder: "title" });
+  s.addText("Both schemes may commit M agents per pass — only one of them actually does", { placeholder: "body" });
+  img(s, `${FD}/d_parallelism.png`, MX, 1.7, 6.3);
+  card(s, 7.55, 1.7, 5.15, 2.75, { fill: "FDECE4", line: "F6D6C6" });
+  head(s, "Why PARCO wastes its fleet", 7.8, 1.9, 4.7, P.accent1, 15);
+  para(s, "When agents collide the losers stay put — they contribute nothing that pass. PARCO advances about 1.3 vehicles per step whether it has 3 or 7.",
+    7.8, 2.28, 4.7, .95, 12.5);
   rich(s, [
-    { text: "Wall-clock lags further still.  ", options: { bold: true, color: P.dk1 } },
+    { text: "Adding vehicles adds collisions, not throughput.  ", options: { bold: true, color: P.accent1 } },
+    { text: "They are all drawn to the same nearby unvisited customers, so the share of the fleet actually used falls from 41% at M = 3 to 19% at M = 7.", options: {} },
+  ], 7.8, 3.28, 4.7, 1.1, 12.5);
+  card(s, 7.55, 4.6, 5.15, 1.4, { fill: "F2F6F9", line: "DCE5EB" });
+  rich(s, [
+    { text: "Wall-clock lags the pass count.  ", options: { bold: true, color: P.dk1 } },
     { text: "k = 2 gives a 1.98× pass speedup but only 1.40× per epoch: the k picks are a sequential loop, and per-step overhead is fixed.", options: {} },
-  ], 7.35, 4.62, 5.1, 1.05, 12.5);
-  card(s, MX, 5.95, 6.1, .85, { fill: "E8F3F0", line: "CFE4DE" });
+  ], 7.8, 4.78, 4.7, 1.1, 12.5);
+  card(s, MX, 5.9, 6.3, .9, { fill: "E8F3F0", line: "CFE4DE" });
   rich(s, [
-    { text: "This is why k = 2 is the sweet spot:  ", options: { bold: true, color: P.accent3 } },
-    { text: "you capture 99% of the available speedup before quality starts to pay for it.", options: {} },
-  ], MX + .25, 6.1, 5.6, .65, 12.5);
-  s.addNotes("99% at k=2, 87% at k=4, 61% at k=7. The returns diminish sharply, and that is half the argument for k=2.");
+    { text: "So the conflict handler costs twice:  ", options: { bold: true, color: P.accent3 } },
+    { text: "it loses solution quality, and it throws away most of the parallelism it exists to provide.", options: {} },
+  ], MX + .25, 6.05, 5.8, .7, 12.5);
+  s.addNotes("The striking number: PARCO advances 1.3 vehicles per pass regardless of fleet size, while masking advances min(k,M). This is why k=7 needs 20 passes where PARCO needs 65.6.");
 }
 
 /* -------- results and discussion --------------------------------------- */
