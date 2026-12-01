@@ -2,11 +2,12 @@
 const pptxgen = require("pptxgenjs");
 const path = require("path");
 
-const REPO = "C:/PARCO/parco/.claude/worktrees/hcvrp-research-setup-592e98";
+const REPO = path.resolve(__dirname, "..");   // repo root, wherever it is checked out
 const AS = `${REPO}/poster/assets`;        // paper figures
 const FR = `${REPO}/report/_figs`;         // report charts
 const FD = `${REPO}/report/_figs_deck`;    // compute-scaling charts
 const FV = `${REPO}/poster/_figs_v2`;      // decoding + spectrum
+const MED = path.join(__dirname, "media");  // screen recordings of the simulator
 
 const THEME = {
   name: "PARCO SRP",
@@ -686,6 +687,79 @@ pres.addSection({ title: "Conclusions" });
   ], MX + .28, 6.1, CW - .56, .65, 12);
   s.addNotes("Be candid about the single seed and about the two unfinished ideas. Position against MACSIM before anyone raises it.");
 }
+/* ===================================================== 7 · SIMULATION */
+pres.addSection({ title: "Simulation" });
+{
+  const s = pres.addSlide({ masterName: "SECTION", sectionTitle: "Simulation" });
+  s.addText("Live simulation", { placeholder: "eyebrow" });
+  s.addText("Watching the objective happen", { placeholder: "title" });
+  s.addText("The last vehicle to come home IS the number in the results table", { placeholder: "body" });
+}
+{
+  const s = pres.addSlide({ masterName: "CONTENT", sectionTitle: "Simulation" });
+  s.addText("The delivery simulator", { placeholder: "title" });
+  s.addText("Place orders on a map, then let every trained checkpoint plan the same fleet", { placeholder: "body" });
+  s.addMedia({ type: "video", path: `${MED}/01_setup.mp4`, x: MX, y: 1.7, w: 7.3, h: 7.3 * 636 / 1280 });
+  card(s, 8.2, 1.7, 4.5, 2.65);
+  head(s, "What it does", 8.45, 1.9, 4.0, P.dk1, 15);
+  bullets(s, [
+    "Click to add or delete orders; drag the depot",
+    "Edit per-vehicle capacity and speed",
+    "Plan with any subset of the checkpoints",
+    "Scrub or play the clock and watch deliveries land",
+  ], 8.45, 2.26, 4.0, 1.95, 12);
+  card(s, 8.2, 4.5, 4.5, 2.3, { fill: "E8F3F0", line: "CFE4DE" });
+  rich(s, [
+    { text: "Why it is worth showing:  ", options: { bold: true, color: P.accent3 } },
+    { text: "a table can state that k = 2 is 3% better. It cannot show what that looks like. Because the objective is a maximum over vehicles, the moment the slowest van reaches the depot is literally the cost we report.", options: {} },
+  ], 8.45, 4.68, 4.0, 1.95, 12);
+  s.addNotes("Click the video to play. The simulator runs the real checkpoints; the header shows 'models loaded'.");
+}
+{
+  const s = pres.addSlide({ masterName: "CONTENT", sectionTitle: "Simulation" });
+  s.addText("One instance, seven planners", { placeholder: "title" });
+  s.addText("The same 40 orders and 7 vehicles, solved by each checkpoint in turn", { placeholder: "body" });
+  s.addMedia({ type: "video", path: `${MED}/05_k2.mp4`, x: MX, y: 1.7, w: 7.3, h: 7.3 * 608 / 1280 });
+  card(s, MX, 5.35, 7.3, 1.4, { fill: "F2F6F9", line: "DCE5EB" });
+  rich(s, [
+    { text: "Shown above: k = 2 mid-delivery.  ", options: { bold: true, color: P.dk1 } },
+    { text: "Grey circles are pending orders, green are delivered, and the numbered discs are the vans. The bar chart on the right is each van's finishing time — the red one is the objective.", options: {} },
+  ], MX + .25, 5.52, 6.8, 1.1, 12);
+  table(s, [
+    [{ text: "Planner", options: TH }, { text: "Longest route", options: TH }, { text: "vs PARCO", options: TH }, { text: "Passes", options: TH }],
+    ["Parallel PARCO", "2.335", "—", "28"],
+    ["k = 1", "2.038", { text: "−12.7%", options: { color: GOOD } }, "41"],
+    ["k = 2", "2.060", { text: "−11.8%", options: { color: GOOD } }, "22"],
+    ["k = 4", "2.063", { text: "−11.7%", options: { color: GOOD } }, "12"],
+    ["k = 7", "2.463", { text: "+5.5%", options: { color: BAD } }, "7"],
+    [{ text: "Tanh scaled", options: { bold: true } }, { text: "2.016", options: { bold: true } }, { text: "−13.7%", options: { bold: true, color: GOOD } }, "30"],
+    ["Nearest neighbour", "2.618", { text: "+12.1%", options: { color: BAD } }, "42"],
+  ], 8.2, 1.8, 4.5, [1.7, 1.1, 1.0, .7], 11.5);
+  card(s, 8.2, 4.5, 4.5, 2.3, { fill: "FDF3E6", line: "F2DFC2" });
+  head(s, "Read this as intuition, not evidence", 8.45, 4.68, 4.0, "8A5B06", 14);
+  para(s, "One hand-placed instance is a single sample; our reported gaps are means over 12 sets of 1 280. Here the tanh model happens to win and k = 1, 2, 4 are nearly tied — an ordering that need not match the average. At 40 orders this is also below the 60–100 training range.",
+    8.45, 5.02, 4.0, 1.7, 11.5);
+  s.addNotes("Volunteer the caveat: single instance, and 40 orders is below the trained range. The demo is for intuition about behaviour, not evidence about ranking.");
+}
+{
+  const s = pres.addSlide({ masterName: "CONTENT", sectionTitle: "Simulation" });
+  s.addText("Same instance: parallel PARCO vs k = 1", { placeholder: "title" });
+  s.addText("Watch which fleet still has a van on the road at the end", { placeholder: "body" });
+  const vh = 2.80, half = CW / 2;                 // equal heights, aspect-correct widths
+  const wL = vh * 1280 / 608, wR = vh * 1280 / 636;
+  const xL = MX + (half - wL) / 2, xR = MX + half + (half - wR) / 2;
+  s.addText("Parallel PARCO — finishes at 2.335", { x: MX, y: 1.62, w: half, h: .3, fontSize: 14, bold: true, color: P.accent4, align: "center", margin: 0, isTextBox: true });
+  s.addMedia({ type: "video", path: `${MED}/02_parco.mp4`, x: xL, y: 1.98, w: wL, h: vh });
+  s.addText("k = 1 sequential — finishes at 2.038", { x: MX + half, y: 1.62, w: half, h: .3, fontSize: 14, bold: true, color: P.accent1, align: "center", margin: 0, isTextBox: true });
+  s.addMedia({ type: "video", path: `${MED}/03_k1.mp4`, x: xR, y: 1.98, w: wR, h: vh });
+  card(s, MX, 5.05, CW, 1.15, { fill: "E8F3F0", line: "CFE4DE" });
+  rich(s, [
+    { text: "The two routes look similar; the finishing times do not.  ", options: { bold: true, color: P.accent3 } },
+    { text: "PARCO's fleet is less balanced, so one van is still delivering after the sequential fleet has finished. That imbalance is the whole of the min-max objective — and on the full benchmark it is worth 4.55% on average, rising to 6.15% at M = 7.", options: {} },
+  ], MX + .3, 5.2, CW - .6, .95, 13);
+  s.addNotes("Play both. The point is not route shape but who is still out on the road at the end.");
+}
+
 {
   const s = pres.addSlide({ masterName: "CLOSING", sectionTitle: "Conclusions" });
   s.addText("Take-away", { placeholder: "eyebrow" });
