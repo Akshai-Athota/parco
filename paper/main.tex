@@ -1,0 +1,665 @@
+% Extending PARCO -- SRP Group 9, Universitaet Hildesheim
+% ICML-style two-column format. We deliberately do NOT use icml20xx.sty:
+% it stamps "Proceedings of the International Conference on Machine Learning"
+% on every page, which would be false for a student research project.
+\documentclass[twocolumn,10pt,letterpaper]{article}
+
+\usepackage[letterpaper,top=1in,bottom=1in,left=0.9in,right=0.9in,
+            columnsep=0.28in]{geometry}
+\usepackage{times}
+\usepackage[T1]{fontenc}
+\usepackage[utf8]{inputenc}
+\usepackage{graphicx}
+\usepackage{booktabs}
+\usepackage{amsmath,amssymb}
+\usepackage{microtype}
+\usepackage{caption}
+\usepackage{xcolor}
+\usepackage{enumitem}
+\usepackage[hidelinks]{hyperref}
+\usepackage{titlesec}
+
+\definecolor{good}{HTML}{12694A}
+\definecolor{bad}{HTML}{A4381B}
+\newcommand{\gd}[1]{\textcolor{good}{\textbf{#1}}}
+\newcommand{\bd}[1]{\textcolor{bad}{#1}}
+
+\captionsetup{font=small,labelfont=bf,skip=5pt}
+\titleformat{\section}{\large\bfseries}{\thesection}{0.6em}{}
+\titleformat{\subsection}{\normalsize\bfseries}{\thesubsection}{0.6em}{}
+\titlespacing*{\section}{0pt}{10pt}{4pt}
+\titlespacing*{\subsection}{0pt}{8pt}{3pt}
+\setlength{\abovecaptionskip}{4pt}
+\setlength{\textfloatsep}{10pt}
+
+\begin{document}
+
+\twocolumn[
+\begin{@twocolumnfalse}
+\begin{center}
+{\LARGE\bfseries Extending PARCO: What Does Parallel Decoding\\[2pt]
+Cost in Solution Quality?\par}
+\vspace{8pt}
+{\large Akshai Athota \quad Charitha Yetukuri \quad Nitin Sharma\\[2pt]
+Shehroz Khan \quad Mina George Soliman Hanna\par}
+\vspace{5pt}
+{\normalsize Student Research Project, Group 9 \\
+Universit\"at Hildesheim\par}
+\end{center}
+\vspace{10pt}
+\begin{quote}
+\noindent\textbf{Abstract.}
+PARCO accelerates neural multi-agent combinatorial optimization by letting
+every agent choose an action in the same decoder pass and repairing the
+resulting collisions with a fixed priority rule. The original work measures
+the speed this buys but not the solution quality it costs. We introduce a
+single parameter $k$, the number of (agent, node) pairs committed per decoder
+pass, which spans fully sequential decoding at $k{=}1$ and one-shot joint
+assignment at $k{=}M$, and is collision-free at every $k$ by construction.
+On min-max HCVRP, under one identical training recipe and against a control we
+train ourselves, $k{=}2$ \emph{dominates} parallel PARCO: it is better on all
+12 test sets while using 34\% fewer decoder passes and 16\% less wall-clock per
+training epoch. The advantage grows with fleet size, from $-3.0\%$ at $M{=}3$
+to $-6.2\%$ at $M{=}7$. Measuring realised parallelism shows why: PARCO
+advances only about 1.3 vehicles per decoder pass regardless of fleet size,
+19--41\% of its ceiling, where masking achieves 92--98\%. The conflict handler
+therefore costs twice over --- in quality, and in the parallelism it exists to
+provide. We further show the gain is not bought with compute: given up to
+$32\times$ the inference budget, parallel PARCO never reaches a single greedy
+$k{=}1$ rollout. Finally, a controlled re-run of PARCO's inherited logit clip
+reverses our own earlier conclusion, which had been confounded by an
+uncontrolled comparison.
+\end{quote}
+\vspace{12pt}
+\end{@twocolumnfalse}
+]
+
+\section{Introduction}
+
+Neural combinatorial optimization constructs solutions autoregressively: a
+policy repeatedly selects the next node to visit until a route is complete.
+For multi-vehicle problems this is expensive, because the number of decoder
+invocations grows with the total number of decisions.
+
+PARCO \cite{berto2025parco} addresses this by having all $M$ agents choose at
+the same decoder step. Because two agents may select the same customer, a
+\emph{priority-based conflict handler} resolves ties: the agent with the higher
+learned priority keeps the node and the other stays where it is. The paper
+reports the resulting speedup.
+
+What it does not report is the price. There is no sequential reference point,
+so the quality cost of parallelism is unquantified; and two inherited
+components --- the conflict handler and a $\tanh$ logit clip --- are never
+ablated. This report measures all three.
+
+\paragraph{Contributions.}
+\begin{enumerate}[leftmargin=1.2em,itemsep=1pt,topsep=2pt]
+\item A single parameter $k$ unifying sequential and joint decoding, which is
+collision-free at every $k$ and makes the whole spectrum directly comparable
+(Section~\ref{sec:k}).
+\item The measurement that $k{=}2$ dominates parallel PARCO on both quality and
+compute, with an advantage that grows with fleet size (Section~\ref{sec:e1}).
+\item Evidence that parallel decoding as implemented is only
+$\approx 1.3$-way parallel, independent of $M$ (Section~\ref{sec:par}).
+\item A budget-fair evaluation showing the gain is not an artifact of extra
+inference compute (Section~\ref{sec:e3}).
+\item A correction: the training signal is unbiased, not biased as we first
+reported; the defect is variance (Section~\ref{sec:obj}).
+\end{enumerate}
+
+\section{Related Work}
+
+\paragraph{Single-agent construction.}
+The Attention Model \cite{kool2019attention} and POMO
+\cite{kwon2020pomo} build a single tour autoregressively and minimise total
+distance. Their objective differs from ours and their numbers are not
+comparable with a min-max criterion over $M$ routes.
+
+\paragraph{Heterogeneous fleets.}
+2D-Ptr \cite{liu2024ptr} introduces the capacity and speed ranges we adopt and
+decodes one vehicle at a time.
+
+\paragraph{Parallel multi-agent construction.}
+PARCO \cite{berto2025parco} is the basis of this work: communication layers, a
+multiple pointer mechanism and the priority conflict handler let all agents act
+in one decoder pass. MACSIM \cite{macsim2026} independently adopts
+collision-free masked assignment and an explicit wait action on the same
+benchmarks, with a permutation-invariant set loss. Our contribution is
+therefore not priority on masking, but the controlled measurement of the
+spectrum between sequential and joint decoding and the budget-fairness
+analysis.
+
+\section{Problem Setting}
+
+A fleet of $M$ vehicles serves $N$ customers from a single depot. The fleet is
+\emph{heterogeneous}: vehicle $m$ has capacity $c_m$ and speed $f_m$. Every
+customer is visited exactly once; a vehicle that exhausts its capacity returns
+to the depot and reloads. The objective is min-max:
+\begin{equation}
+\min \; \max_{m \in \{1\dots M\}} \; L_m / f_m ,
+\end{equation}
+where $L_m$ is the distance driven by vehicle $m$, so $L_m/f_m$ is its
+finishing time. We therefore minimise when the \emph{last} vehicle finishes.
+The problem is about balance: an idle vehicle beside an overloaded one scores
+badly even when total distance is small, and the reported cost is determined by
+a single vehicle.
+
+Training instances use $N \sim U(60,100)$, $M \sim U(3,7)$, coordinates in
+$[0,1]^2$, integer demands in $1\dots 9$, capacities $U(20,41)$ and speeds
+$U(0.5,1.0)$.
+
+\section{Background: PARCO}
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\columnwidth]{figs/architecture.jpg}
+\caption{The encoder runs once; the decoder loops with the environment until
+every customer is served.}
+\label{fig:arch}
+\end{figure}
+
+The policy is an encoder--decoder trained with reinforcement learning
+(Figure~\ref{fig:arch}). The encoder reads only \emph{static} features ---
+coordinates, demands, capacities, speeds. It never observes a vehicle's current
+position, so re-running it mid-episode is a provable no-op; decoder-only
+sequential decoding therefore loses nothing relative to re-running the whole
+network.
+
+One decoder pass produces logits of shape $[B, M, M{+}N]$. The action space is
+$M{+}N$ rather than $N$ because the depot is replicated once per agent: indices
+$0\dots M{-}1$ are $M$ copies of the depot and $M \dots M{+}N{-}1$ are the
+customers. Without private depot copies the first vehicle to return home would
+mark the depot visited for all agents, and no agent could express ``stay where
+you are''.
+
+\subsection{Training objective}
+\label{sec:obj}
+
+Training uses REINFORCE \cite{williams1992} with a shared baseline over
+SymNCO-augmented rollouts \cite{kim2022symnco}. Write $\tilde a$ for the
+\emph{proposed} actions and $\psi$ for the conflict handler mapping them to the
+actions actually executed:
+\begin{equation}
+\nabla J(\theta) = \mathbb{E}_{\tilde a \sim \pi_\theta}
+\Big[ \big(R(\psi(\tilde a)) - b\big)
+\textstyle\sum_t \nabla \log \pi_\theta(\tilde a_t \mid s_t) \Big].
+\end{equation}
+
+Reward is computed on $\psi(\tilde a)$ while the gradient is taken on
+$\tilde a$, which appears to introduce bias. \textbf{It does not.} Only
+$\tilde a$ is random; $\psi$ and the environment are fixed deterministic maps
+with no learnable parameters, so $R \circ \psi$ is a fixed function of the
+proposals and the score-function identity applies unchanged. We verified this
+numerically, obtaining agreement with the true gradient to $6.9\times10^{-17}$.
+The biased option is the \emph{other} one: PARCO offers a setting that drops
+overruled agents from the loss, which was wrong by 19--249\% in our checks and
+produced the wrong sign in a $2\times2$ example.
+
+The real defect is \emph{variance}. Because $\psi$ is many-to-one, distinct
+proposal vectors collapse to the same executed plan and earn identical reward
+while receiving different gradient directions. By the law of total variance
+this spread is pure noise; we measure its avoidable share as 0\%, 11.0\% and
+24.5\% at $M = 2, 3, 4$. Masking removes it at source: if collisions cannot
+occur, $\psi$ is the identity.
+
+\section{Method}
+
+\subsection{One parameter from sequential to joint}
+\label{sec:k}
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\columnwidth]{figs/decoding.png}
+\caption{One decoder step. \emph{Top:} PARCO --- van 2 collides, is overruled
+and stays put, yet its gradient still credits a move that never ran.
+\emph{Bottom:} ours --- after each pick the chosen agent's row and the chosen
+node's column are masked, so a collision cannot arise.}
+\label{fig:decoding}
+\end{figure}
+
+We define $k$ as the number of (agent, node) pairs committed per decoder pass.
+Within a pass, picks are taken from a single joint log-softmax over the
+flattened $M \times (M{+}N)$ logits; after each pick that agent's row and that
+node's column are masked (Figure~\ref{fig:decoding}). Agents not reached in a
+pass repeat their current node, which the environment treats as a no-op.
+
+Three properties follow directly:
+\begin{itemize}[leftmargin=1.2em,itemsep=1pt,topsep=2pt]
+\item \textbf{Collisions are impossible at any $k$}, so the priority conflict
+handler never runs and the halting ratio is zero by construction.
+\item \textbf{$k{=}1$ is fully sequential} --- every decision is conditioned on
+all previous ones --- and \textbf{$k{=}M$ is one-shot joint assignment}.
+\item \textbf{One pass is one decoder forward.} The $k$ picks reuse the
+\emph{same} logits tensor, so a pass costs the same regardless of $k$.
+\end{itemize}
+
+The last property is what makes decoder passes a fair unit of compute, and it
+is what licenses the comparison in Section~\ref{sec:e3}.
+
+\subsection{What changes as $k$ grows}
+\label{sec:cost}
+
+An episode requires a fixed number of actions $A$ --- one per customer visit
+plus depot returns. Since a pass commits at most $\min(k, M)$ of them,
+\begin{equation}
+\text{passes} \;\approx\; A / \min(k, M).
+\label{eq:passes}
+\end{equation}
+This holds tightly in practice. At $N{=}100$, $M{=}7$ the measured pass counts
+of 121.1, 61.0, 31.0 and 18.0 at $k = 1, 2, 4, 7$ imply 121, 122, 124 and 126
+actions respectively: the same episode repacked. Across the 12 test sets the
+masking scheme uses 97--99\% of the available capacity of every pass.
+
+\subsection{Separating gain from saturation in the clip}
+\label{sec:clip}
+
+PARCO bounds decoder logits with $C\tanh(z)$ at $C{=}10$. Writing the family
+generally separates two properties that the single constant conflates:
+\begin{equation}
+\varphi(z) = g\tanh(z/\tau), \qquad
+\varphi'(z) = (g/\tau)\,\mathrm{sech}^2(z/\tau),
+\end{equation}
+so the gain at the origin is $g/\tau$ and the knee sits near $2\tau$. PARCO's
+form has $g{=}10, \tau{=}1$ and therefore gain~10: it \emph{amplifies} small
+logit differences rather than clipping them. Since a softmax over $\varphi(z)$
+with slope $s$ at the origin behaves like a softmax over $z$ at temperature
+$1/s$, this is an effective tenfold temperature drop, sharpening the policy and
+suppressing exploration. The textbook form $g{=}10, \tau{=}10$ has gain~1 and
+bounds only the tails (Figure~\ref{fig:tanh}).
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\columnwidth]{figs/tanh_curves.png}
+\caption{The same $C=10$ yields two very different functions. Left: the scaled
+form tracks the identity over the range logits occupy. Right: slope at the
+origin, 10 versus 1.}
+\label{fig:tanh}
+\end{figure}
+
+\subsection{Budget-fair evaluation}
+\label{sec:budget}
+
+A greedy $k{=}1$ rollout spends $1.34\times$ the decoder passes of parallel
+PARCO, so part of any quality gain could simply be extra compute. We therefore
+measure compute in decoder passes per instance, where for best-of-$n$ sampling
+all rollouts of an instance advance in lockstep:
+\begin{equation}
+\text{passes per instance} = \text{steps} \times \text{samples}.
+\end{equation}
+Both factors are measured, never assumed. Rather than force a single matched
+point --- budget comes in indivisible rollouts --- each model is swept over
+$n \in \{1, 2, 3, 4, 6, 8, 12, 16, 24, 32\}$ and its cost read off against the
+budget actually consumed.
+
+Two defects in the evaluation harness had to be corrected first. The
+best-of-$n$ reduction grouped the wrong elements for batch sizes above one,
+because the underlying \texttt{batchify} repeats sample-major; and the reported
+step count is a per-batch maximum, so it grows with batch width and would have
+biased the budget axis itself. As a check, greedy costs reproduce the main
+results table to four decimal places.
+
+\section{Experimental Setup}
+
+All six completed runs share one recipe: 6 GPUs, batch 16 per GPU with
+accumulation 8 (effective batch 768), Adam at $10^{-4}$ decayed by $0.1$ at
+epochs 80 and 95, 100 epochs of 100{,}000 instances, 4 SymNCO augmentations.
+
+Evaluation uses 12 test sets, $N \in \{40,60,80,100\} \times M \in \{3,5,7\}$,
+1{,}280 instances each, greedy decoding, identical instance files for every
+arm. Cost is the longest route time; lower is better.
+
+\paragraph{Control.} Every gap is measured against a PARCO we train ourselves
+under the identical recipe, not against the published number. Our per-epoch
+budget is a quarter of the original's, which is why our PARCO sits 6--12\%
+above published figures --- a budget difference, not a method difference.
+
+\paragraph{Pipeline validation.} The original work reports 10.98 at
+$N{=}100, M{=}3$; running the released checkpoint through our evaluation code
+gives 10.977, which validates the pipeline independently of our training.
+
+\section{Results}
+
+\subsection{E1: the quality--speed front}
+\label{sec:e1}
+
+\begin{table}[t]
+\centering
+\small
+\caption{Mean over 12 HCVRP test sets. Gap is against our own control;
+negative is better. Passes are decoder passes per instance.}
+\label{tab:main}
+\begin{tabular}{lrrrr}
+\toprule
+Method & Cost & Gap & Wins & Passes \\
+\midrule
+Parallel PARCO & 6.1264 & --- & --- & 65.6 \\
+$k=1$ sequential & 5.8880 & \gd{$-4.55\%$} & 12/12 & 85.5 \\
+$k=2$ & 5.9762 & \gd{$-3.02\%$} & 12/12 & 43.2 \\
+$k=4$ & 6.2193 & \bd{$+0.91\%$} & 4/12 & 24.6 \\
+$k=7$ joint & 6.3966 & \bd{$+4.77\%$} & 0/12 & 20.0 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\columnwidth]{figs/pareto.png}
+\caption{A monotone quality--speed front. Parallel PARCO lies inside the shaded
+region: slower \emph{and} worse than $k{=}2$.}
+\label{fig:pareto}
+\end{figure}
+
+Table~\ref{tab:main} and Figure~\ref{fig:pareto} show a monotone front. Cost
+rises and passes fall with $k$, crossing zero between $k{=}2$ and $k{=}4$.
+
+\textbf{$k{=}2$ dominates parallel PARCO}: better on all 12 test sets, 34\%
+fewer decoder passes and 16\% less wall-clock per training epoch. This is not a
+trade-off but an improvement on every axis at once.
+
+As a consistency check, $k{=}1$ reproduces our earlier standalone sequential
+implementation exactly (11.4836 / 6.9243 / 5.0461 at $N{=}100$), confirming the
+unified implementation is faithful.
+
+\subsection{The advantage scales with fleet size}
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\columnwidth]{figs/m_scaling.png}
+\caption{Cost gap against parallel PARCO, split by fleet size.}
+\label{fig:mscale}
+\end{figure}
+
+The gain grows with $M$ (Figure~\ref{fig:mscale}): $-3.02\%$, $-4.47\%$ and
+$-6.15\%$ at $M = 3, 5, 7$ for $k{=}1$. This is the mechanism confirming
+itself. The more agents commit per pass, the more decisions are taken on stale
+logits and the more collisions the priority rule must repair; sequencing
+recovers exactly that loss, so the effect is largest where parallelism is
+supposed to pay off most.
+
+\subsection{Realised parallelism}
+\label{sec:par}
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\columnwidth]{figs/parallelism.png}
+\caption{Vehicles advanced per decoder pass. Both schemes may commit $M$ agents
+per pass; only one does.}
+\label{fig:par}
+\end{figure}
+
+Equation~\ref{eq:passes} invites a question: parallel PARCO also commits up to
+$M$ agents per pass, so why does it need 65.6 passes where masked $k{=}M$ needs
+20.0? Reading actions per pass off the measured counts
+(Figure~\ref{fig:par}) answers it. PARCO advances 1.23, 1.30 and 1.35 vehicles
+per pass at $M = 3, 5, 7$ --- 41\%, 26\% and 19\% of its ceiling --- while
+masked $k{=}M$ advances 2.95, 4.81 and 6.44, which is 92--98\%.
+
+PARCO's throughput is essentially flat in $M$. Additional vehicles are drawn to
+the same nearby unvisited customers, so they contribute collisions rather than
+progress. \textbf{The conflict handler therefore costs twice: it loses solution
+quality, and it discards most of the parallelism it exists to provide.}
+
+The residual 2--8\% shortfall under masking is the partially filled final pass:
+filling all $M$ slots requires $M$ distinct feasible unvisited nodes, which
+ceases to hold as the episode ends. The shortfall is one half-full to one full
+pass and therefore grows with $M$, which is why utilisation falls from 98\% to
+92\%. These figures are a lower bound, since they use $k{=}1$'s action count as
+the reference and a $k{=}M$ plan may itself require more depot returns.
+
+\subsection{E2: logit clipping}
+
+\begin{table}[t]
+\centering
+\small
+\caption{Clipping arms. All share the control's recipe; the clip is applied to
+decoder logits only.}
+\label{tab:tanh}
+\begin{tabular}{llrrr}
+\toprule
+Arm & Clip & lr & Cost & vs ctrl \\
+\midrule
+(a) fixed & $10\tanh(z)$ & 1e-4 & 6.1264 & --- \\
+(b) scaled & $10\tanh(z/10)$ & 1e-4 & 6.0801 & \gd{$-0.93\%$} \\
+(d) scaled & $10\tanh(z/10)$ & 1e-3 & 69.34 & \bd{diverged} \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+The textbook form is \textbf{0.93\% better on all 12 test sets} at identical
+cost per epoch (Table~\ref{tab:tanh}).
+
+This \emph{reverses} a conclusion we previously reported. An earlier run found
+the scaled form 3.5\% worse, but that comparison clipped the encoder attention
+logits as well as the decoder's and trained on 8 GPUs against a baseline
+trained on 6. Isolating the decoder clip and matching the hardware removes both
+confounds, and the sign flips. The functional form was never the problem; the
+experiment was.
+
+The effect is small because the clip touches only decoder logits and a trained
+policy is already confident, so most logits sit in the saturating tail under
+either form; the gain difference matters most early in training. Raising the
+learning rate tenfold does not unlock more: the run collapsed with its best
+checkpoint at epoch 22, as a flatter softmax raises return variance and
+destabilises an already high-variance estimator.
+
+\subsection{E3: equal inference budget}
+\label{sec:e3}
+
+\begin{table}[t]
+\centering
+\small
+\caption{Cost reachable within a budget, expressed as a multiple of one greedy
+parallel-PARCO rollout on the same dataset.}
+\label{tab:budget}
+\begin{tabular}{lrrrrr}
+\toprule
+Budget & Parallel & $k{=}1$ & $k{=}2$ & $k{=}4$ & $k{=}7$ \\
+\midrule
+$1.3\times$ & 6.0513 & \gd{5.8007} & 5.9187 & 6.1847 & 6.2562 \\
+$2\times$ & 6.1258 & \gd{5.8880} & 5.9769 & 6.2187 & 6.3963 \\
+$8\times$ & 6.1258 & \gd{5.8880} & 5.9769 & 6.2187 & 6.3963 \\
+$32\times$ & 6.1258 & \gd{5.8880} & 5.9769 & 6.2187 & 6.3963 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+Given up to $32\times$ the inference budget, parallel PARCO never reaches a
+single greedy $k{=}1$ rollout; $k{=}1$ wins 12/12 sets at every level from
+$2\times$ upward (Table~\ref{tab:budget}). The quality gain is not bought with
+compute.
+
+\paragraph{Caveat.} The rows are flat because the only mechanism we gave models
+for spending surplus budget --- i.i.d.\ best-of-$n$ sampling at temperature 1
+--- is weak for \emph{all} of them. The best sampling result is $+1.08\%$
+against greedy for parallel PARCO and $+0.09\%$ for $k{=}1$
+(Figure~\ref{fig:bon}); best-of-32 only just returns to the greedy cost. Over
+roughly 90 steps with more than 100 options each, a single poor pick cascades.
+The defensible claim is therefore narrower than it first appears: extra compute
+\emph{spent this way} does not close the gap. A temperature-tuned or
+augmentation-based search might, and we leave this to future work. One
+encouraging sign is that the ordering $k_1 < k_2 < \text{parallel} < k_4 < k_7$
+holds at every sample count tested, not only at greedy.
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\columnwidth]{figs/best_of_n.png}
+\caption{Why the budget rows are flat: sampling at temperature 1 is weak for
+every model here.}
+\label{fig:bon}
+\end{figure}
+
+\subsection{E4: transfer to a homogeneous fleet}
+
+\begin{table}[t]
+\centering
+\small
+\caption{Homogeneous-fleet CVRP, min-max route length. $\dagger$ zero-shot at
+twice the largest training size.}
+\label{tab:cvrp}
+\begin{tabular}{lrrr}
+\toprule
+Test set & $M{=}3$ & $M{=}5$ & $M{=}7$ \\
+\midrule
+$N=50$ & 3.779 & 2.463 & 2.190 \\
+$N=100$ & 6.163 & 3.829 & 2.999 \\
+$N=200\ \dagger$ & \bd{28.487} & 6.977 & 4.898 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+Changing only the environment and generator --- every vehicle shares capacity
+50 and unit speed, with no model modification --- the architecture transfers
+(Table~\ref{tab:cvrp}). Parallel decoding does not require heterogeneity.
+
+Zero-shot at $N{=}200$, $M{=}5$ and $M{=}7$ hold up while $M{=}3$ collapses.
+The tempting reading, that $N{=}200$ is simply too large, does not survive the
+data. The axis that matters is \emph{customers per vehicle}: training spans
+7.1 to 33.3, and at $N{=}200$ the values are 28.6 ($M{=}7$, in range), 40.0
+($M{=}5$) and 66.7 ($M{=}3$) --- double anything the model has seen.
+
+We note that this experiment transfers PARCO, not our method: the $k$ sweep was
+not run on CVRP. The parallelism signature does replicate, with about 17\% fleet
+utilisation at $M{=}7$, so we expect the $k$ result to carry over, but we have
+not measured it.
+
+\section{Limitations}
+
+\begin{itemize}[leftmargin=1.2em,itemsep=1pt,topsep=2pt]
+\item \textbf{One seed per configuration.} The $k$ results ($-4.55\%$, 12/12)
+sit well outside plausible seed noise; the $-0.93\%$ clipping effect does not
+and requires replication before it should be considered established.
+\item \textbf{Budget was spent only through temperature-1 sampling}, which
+Section~\ref{sec:e3} shows is weak for every model tested.
+\item \textbf{Training and decoding effects are not separated.} Every model was
+evaluated at the $k$ it was trained with, so we cannot yet attribute the gain
+between the two.
+\item \textbf{The front has gaps}: $k = 3, 5, 6$ were not trained, and the
+gain-matched clipping arm $30\tanh(z/3)$ --- the only one that holds gain fixed
+while moving the knee --- was not run.
+\item \textbf{$k > 1$ carries pick-order variance.} The order of the $k$ picks
+within a pass is a latent variable that does not change the outcome, with an
+avoidable share of 0\%, 13.3\% and 46.6\% at $k = 1, 2, 3$, bounded by $k!$.
+\item \textbf{Two further ideas produced no evaluation.} An explicit wait token
+and a dynamic re-encoding variant both exceeded the cluster's 72-hour job
+limit; the latter reached 43 of 100 epochs at roughly ten times the control's
+cost per epoch. These are budget findings, not negative results.
+\end{itemize}
+
+\section{Conclusion}
+
+Parallel decoding is not free. Replacing PARCO's priority conflict handler with
+explicit masking and committing two agents per decoder pass instead of all $M$
+beats it on solution quality on every test set while using less compute, and
+the advantage grows with fleet size. Measuring realised parallelism shows the
+handler also discards most of the speed it exists to provide: PARCO advances
+about 1.3 vehicles per pass regardless of how many it has.
+
+The most useful remaining experiment is a decoding-only $k$ sweep, evaluating a
+single checkpoint at every $k$ to separate training-at-$k$ from
+decoding-at-$k$. Beyond that we see three directions: spending inference budget
+through a temperature-tuned or augmentation-based search rather than plain
+best-of-$n$; replacing the priority rule with a learned, parametric conflict
+handler; and a permutation-invariant likelihood that removes the pick-order
+variance at $k > 1$.
+
+\paragraph{Reproducibility.} Code, trained checkpoints, all evaluation logs and
+an interactive simulator are available at
+\url{https://github.com/Akshai-Athota/parco}.
+
+\begin{thebibliography}{9}
+\small
+\bibitem{berto2025parco}
+F.~Berto et al.
+\newblock Parallel AutoRegressive Models for Multi-Agent Combinatorial
+Optimization.
+\newblock \emph{NeurIPS}, 2025.
+
+\bibitem{kool2019attention}
+W.~Kool, H.~van Hoof, and M.~Welling.
+\newblock Attention, Learn to Solve Routing Problems!
+\newblock \emph{ICLR}, 2019.
+
+\bibitem{kwon2020pomo}
+Y.-D.~Kwon et al.
+\newblock POMO: Policy Optimization with Multiple Optima for Reinforcement
+Learning.
+\newblock \emph{NeurIPS}, 2020.
+
+\bibitem{kim2022symnco}
+M.~Kim, J.~Park, and J.~Park.
+\newblock Sym-NCO: Leveraging Symmetricity for Neural Combinatorial
+Optimization.
+\newblock \emph{NeurIPS}, 2022.
+
+\bibitem{liu2024ptr}
+Q.~Liu et al.
+\newblock 2D-Ptr: 2D Array Pointer Network for Solving the Heterogeneous
+Capacitated Vehicle Routing Problem.
+\newblock \emph{AAMAS}, 2024.
+
+\bibitem{macsim2026}
+MACSIM: Masked Assignment for Collision-free Simultaneous Multi-agent
+construction.
+\newblock \emph{ICLR}, 2026.
+
+\bibitem{williams1992}
+R.~J.~Williams.
+\newblock Simple statistical gradient-following algorithms for connectionist
+reinforcement learning.
+\newblock \emph{Machine Learning}, 8:229--256, 1992.
+\end{thebibliography}
+
+\onecolumn
+\appendix
+\section{Per-test-set results}
+
+\begin{table}[h]
+\centering
+\small
+\caption{Cost per test set. The control is stock PARCO under the identical
+recipe. Gaps are relative to the control; negative is better.}
+\begin{tabular}{lrrrrrrrrr}
+\toprule
+Test set & Control & $k{=}1$ & gap & $k{=}2$ & gap & $k{=}4$ & gap & $k{=}7$ & gap \\
+\midrule
+n40 m3 & 5.8300 & 5.5669 & \gd{$-4.5\%$} & 5.7305 & \gd{$-1.7\%$} & 6.0268 & \bd{$+3.4\%$} & 5.9939 & \bd{$+2.8\%$} \\
+n40 m5 & 3.8200 & 3.5573 & \gd{$-6.9\%$} & 3.6439 & \gd{$-4.6\%$} & 3.8704 & \bd{$+1.3\%$} & 4.0316 & \bd{$+5.5\%$} \\
+n40 m7 & 3.1336 & 2.8649 & \gd{$-8.6\%$} & 2.9341 & \gd{$-6.4\%$} & 2.9971 & \gd{$-4.4\%$} & 3.2329 & \bd{$+3.2\%$} \\
+n60 m3 & 7.6990 & 7.4667 & \gd{$-3.0\%$} & 7.6026 & \gd{$-1.3\%$} & 7.9545 & \bd{$+3.3\%$} & 7.9547 & \bd{$+3.3\%$} \\
+n60 m5 & 4.8685 & 4.6451 & \gd{$-4.6\%$} & 4.7171 & \gd{$-3.1\%$} & 4.9494 & \bd{$+1.7\%$} & 5.1379 & \bd{$+5.5\%$} \\
+n60 m7 & 3.7261 & 3.4813 & \gd{$-6.6\%$} & 3.5362 & \gd{$-5.1\%$} & 3.6722 & \gd{$-1.4\%$} & 4.0116 & \bd{$+7.7\%$} \\
+n80 m3 & 9.7786 & 9.5481 & \gd{$-2.4\%$} & 9.6767 & \gd{$-1.0\%$} & 10.0808 & \bd{$+3.1\%$} & 10.0729 & \bd{$+3.0\%$} \\
+n80 m5 & 6.0101 & 5.8043 & \gd{$-3.4\%$} & 5.8700 & \gd{$-2.3\%$} & 6.0962 & \bd{$+1.4\%$} & 6.3291 & \bd{$+5.3\%$} \\
+n80 m7 & 4.5059 & 4.2676 & \gd{$-5.3\%$} & 4.3184 & \gd{$-4.2\%$} & 4.4685 & \gd{$-0.8\%$} & 4.8180 & \bd{$+6.9\%$} \\
+n100 m3 & 11.7403 & 11.4836 & \gd{$-2.2\%$} & 11.6097 & \gd{$-1.1\%$} & 12.0446 & \bd{$+2.6\%$} & 12.1107 & \bd{$+3.2\%$} \\
+n100 m5 & 7.1387 & 6.9243 & \gd{$-3.0\%$} & 6.9809 & \gd{$-2.2\%$} & 7.2242 & \bd{$+1.2\%$} & 7.4789 & \bd{$+4.8\%$} \\
+n100 m7 & 5.2665 & 5.0461 & \gd{$-4.2\%$} & 5.0946 & \gd{$-3.3\%$} & 5.2467 & \gd{$-0.4\%$} & 5.5868 & \bd{$+6.1\%$} \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\begin{table}[h]
+\centering
+\small
+\caption{Clipping arms, per test set.}
+\begin{tabular}{lrrr}
+\toprule
+Test set & (a) fixed & (b) scaled & gap \\
+\midrule
+n40 m3 & 5.8300 & 5.7714 & \gd{$-1.01\%$} \\
+n40 m5 & 3.8200 & 3.7570 & \gd{$-1.65\%$} \\
+n40 m7 & 3.1336 & 3.0617 & \gd{$-2.29\%$} \\
+n60 m3 & 7.6990 & 7.6536 & \gd{$-0.59\%$} \\
+n60 m5 & 4.8685 & 4.8287 & \gd{$-0.82\%$} \\
+n60 m7 & 3.7261 & 3.6769 & \gd{$-1.32\%$} \\
+n80 m3 & 9.7786 & 9.7331 & \gd{$-0.47\%$} \\
+n80 m5 & 6.0101 & 5.9851 & \gd{$-0.42\%$} \\
+n80 m7 & 4.5059 & 4.4598 & \gd{$-1.02\%$} \\
+n100 m3 & 11.7403 & 11.7133 & \gd{$-0.23\%$} \\
+n100 m5 & 7.1387 & 7.0926 & \gd{$-0.65\%$} \\
+n100 m7 & 5.2665 & 5.2286 & \gd{$-0.72\%$} \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\end{document}
